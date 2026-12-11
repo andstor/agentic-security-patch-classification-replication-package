@@ -1,0 +1,6 @@
+torch>=1.0.0
+datasets
+transformers
+scikit-learn
+pandas
+bert-score
