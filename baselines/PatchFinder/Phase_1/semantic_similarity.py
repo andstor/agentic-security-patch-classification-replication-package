@@ -62,7 +62,7 @@ def constrained_iterator(sem: BoundedSemaphore, data: iter):
 def progress_tracker_worker(progressq: Queue):
     from tqdm import tqdm
     #total = 0
-    #ds_cve = load_dataset('fals3/cvevc_cve')
+    #ds_cve = load_dataset('andstor/cvevc_cve')
     #for split in ds_cve:
     #    total += len(ds_cve[split])
     
@@ -107,7 +107,7 @@ def data_producer(dfq: Queue, sem: BoundedSemaphore, worker_id: int, num_workers
     ds_cve = load_from_disk("tmp/ds_cve")
     ds_patches = load_from_disk("tmp/ds_patches")
     ds_nonpatches = load_from_disk("tmp/ds_nonpatches")
-    ds_mappings = load_dataset("fals3/cvevc_cve_commit_mappings")
+    ds_mappings = load_dataset("andstor/cvevc_cve_commit_mappings")
 
     for split in ["train", "test", "validation"]:
 
