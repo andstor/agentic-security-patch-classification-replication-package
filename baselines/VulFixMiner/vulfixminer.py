@@ -395,7 +395,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='')
     parser.add_argument('--dataset_path',
                         type=str,
-                        default="fals3/cvevc_commits",
+                        default="andstor/cvevc_commits",
                         help='name of dataset')
     parser.add_argument('--model_path',
                         type=str,

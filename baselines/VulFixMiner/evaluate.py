@@ -23,7 +23,7 @@ device = 'mps' if torch.mps.is_available() else device
 
 
 def main(args):
-    cands_ds = load_dataset("fals3/cvevc_candidates", args.subset)
+    cands_ds = load_dataset("andstor/cvevc_candidates", args.subset)
     output_csv_filename = f"predictions_candidates_{args.subset}.csv"
     
     device = "cuda" if torch.cuda.is_available() else "cpu"

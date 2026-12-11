@@ -46,8 +46,8 @@ def main(args):
             metadata={"model": args.model, "embedding_model": args.embedding_model}
         )
 
-    cve_ds = load_dataset("fals3/cvevc_cve")
-    mappings_ds = load_dataset("fals3/cvevc_cve_commit_mappings")
+    cve_ds = load_dataset("andstor/cvevc_cve")
+    mappings_ds = load_dataset("andstor/cvevc_cve_commit_mappings")
     mappings_ds = mappings_ds.filter(lambda x: x["label"] == 1, num_proc=10) # keep only positive samples
 
 

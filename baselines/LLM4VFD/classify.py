@@ -113,11 +113,11 @@ def main(args):
     model_name = args.model.split("/")[1]
     collection = chroma_client.get_collection(name=f"3aspect_summary_{model_name}")
     
-    cve_ds = load_dataset("fals3/cvevc_cve")
+    cve_ds = load_dataset("andstor/cvevc_cve")
     cve_ds = concatenate_datasets(cve_ds.values())
-    patches_ds = load_dataset("fals3/cvevc_commits", "patches")
+    patches_ds = load_dataset("andstor/cvevc_commits", "patches")
     patches_ds = concatenate_datasets(patches_ds.values())
-    cands_ds = load_dataset("fals3/cvevc_candidates", args.subset, split="test")
+    cands_ds = load_dataset("andstor/cvevc_candidates", args.subset, split="test")
     
     # Prepare a lookup for cve descriptions
     cve_index = {key: idx for idx, key in tqdm(enumerate(cve_ds["cve"]), total=len(cve_ds["cve"]), desc=f"Indexing CVEs")}
