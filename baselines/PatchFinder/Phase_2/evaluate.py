@@ -100,7 +100,7 @@ def main(args):
 
     for example in tqdm(ds["test"]):
         input_keys = ['input_ids_desc', 'attention_mask_desc', 'input_ids_msg_diff', 'attention_mask_msg_diff']
-        inputs = {key: example[key].unsqueeze(0) for key in input_keys}
+        inputs = {key: example[key].unsqueeze(0).to(device) for key in input_keys}
         with torch.no_grad():
             output = model(**inputs)
         probabilities = torch.sigmoid(output).cpu().numpy().flatten().tolist()
