@@ -111,7 +111,7 @@ def main(args):
     predictions = ds_tokenized.map(
         get_embeddings,
         batched=False,
-        num_proc=1,
+        num_proc=None,
         desc="Computing embeddings",
     )
 
