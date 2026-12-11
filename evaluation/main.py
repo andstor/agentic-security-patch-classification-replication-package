@@ -34,7 +34,7 @@ import os
 
 def main():
     parser = argparse.ArgumentParser(description="Run patch classification agent on CVE candidates.")
-    parser.add_argument("--dataset", type=str, default="fals3/cvevc_candidates", help="Dataset to use for CVE candidates")
+    parser.add_argument("--dataset", type=str, default="andstor/cvevc_candidates", help="Dataset to use for CVE candidates")
     parser.add_argument("--subset", type=str, default="PatchFinder_top10", help="Subset of the dataset to use")
     parser.add_argument("--split", type=str, default="test", help="Dataset split to use")
     parser.add_argument("--model", type=str, default="Qwen/Qwen3-235B-A22B-Instruct-2507", help="Model to use for inference")

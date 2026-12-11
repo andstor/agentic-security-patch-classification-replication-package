@@ -24,7 +24,7 @@ docker run \
   --mount type=bind,source="$(pwd)"/../data/output,target=/workspace/data/output \
   --mount type=bind,source="$(pwd)"/application.log,target=/workspace/application.log \
   patch_classifier python -u main.py \
-    --dataset fals3/cvevc_candidates \
+    --dataset andstor/cvevc_candidates \
     --subset PatchFinder_top10 \
     --split test  \
     --model Qwen/Qwen3-235B-A22B-Instruct-2507 \

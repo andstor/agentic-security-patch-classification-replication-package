@@ -135,7 +135,7 @@ ddict = DatasetDict({
     "validation": val_dataset_patches,
 })
 
-ddict.push_to_hub("fals3/cvevc_commits", config_name="patches", private=False, max_shard_size="250MB")
+ddict.push_to_hub("andstor/cvevc_commits", config_name="patches", private=False, max_shard_size="250MB")
 
 
 
@@ -178,7 +178,7 @@ ddict = DatasetDict({
     "validation": val_dataset_non_patches,
 })
 
-ddict.push_to_hub("fals3/cvevc_commits", config_name="non_patches", private=False, max_shard_size="250MB")
+ddict.push_to_hub("andstor/cvevc_commits", config_name="non_patches", private=False, max_shard_size="250MB")
 
 
 
@@ -188,6 +188,6 @@ api = HfApi()
 api.upload_file(
     path_or_fileobj="./output/meta.jsonl",
     path_in_repo="meta.jsonl",
-    repo_id="fals3/cvevc_commits",
+    repo_id="andstor/cvevc_commits",
     repo_type="dataset",
 )

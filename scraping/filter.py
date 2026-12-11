@@ -14,8 +14,8 @@ def find_cve_ids(text):
     cve_pattern = r'CVE-\d{4}-\d{4,}'
     return re.findall(cve_pattern, text)
 
-ddict = load_dataset("fals3/cvec")
+ddict = load_dataset("andstor/cvec")
 
 explicit_dataset = ddict.filter(lambda x: find_cve_ids(x['commit_message']), num_proc=10)
 
-ddict.push_to_hub("fals3/cvec", config_name="explicit", private=False, max_shard_size="250MB")
+ddict.push_to_hub("andstor/cvec", config_name="explicit", private=False, max_shard_size="250MB")
