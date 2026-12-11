@@ -4,7 +4,7 @@ This Folder contains the fine-tuning code for the CodeReviewer model to re-rank 
 
 ## 1. Data Preparation
 
-Phase-2 uses the output of Phase-1 as the input data, i.e., the top-100 commits (retrieved by our Hybrid Retriever) for each CVE. 
+Phase_2 uses the output of Phase_1 as the input data, i.e., the top-100 commits (retrieved by our Hybrid Retriever) for each CVE.
 
 
 ## 2. Fine-tuning CodeReviewer
@@ -17,7 +17,7 @@ Phase-2 uses the output of Phase-1 as the input data, i.e., the top-100 commits 
 |-- load_data.py # Data loading script
 |-- main.py # Main script for fine-tuning
 |-- metrics.py # Metrics calculation script
-|-- models.py # Model design script for Phase-2
+|-- models.py # Model design script for Phase_2
 |-- output_1007 # Fine-tuned model files*
 |   `-- Checkpoints 
 |   `-- final_model.pt
@@ -25,7 +25,7 @@ Phase-2 uses the output of Phase-1 as the input data, i.e., the top-100 commits 
 ```
 Since the fine-tuned model files are large, we have not included them in the repository. However, you can download the fine-tuned model files from [[Google Drive]( https://drive.google.com/file/d/1s7pgHduaXoumEx_stb32S75Ysj39U0bd/view?usp=sharing)](https://drive.google.com/file/d/1JIxaZlZQHGQ_JDu3YXFfi0YTa9JK8YY4/view?usp=sharing).
 
-To reproduce our metrics, we also provided the corresponding test set (Top 100 result for 480 CVEs, which is the output from Phase-1) I used for evaluating in our paper at [top_100_fusion.zip](./top_100_fusion.zip). 
+To reproduce our metrics, we also provided the corresponding test set (Top 100 result for 480 CVEs, which is the output from Phase_1) I used for evaluating in our paper at [top_100_fusion.zip](./top_100_fusion.zip).
 
 
 

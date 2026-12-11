@@ -12,5 +12,5 @@ As introduced in the paper, PatchFinder involves two phases:
 
 Based on the retrieving results from the two diomenstions, we can fuze the results to get the top-100 candidate patches.
 
-- Re-ranking via fine-tuning: We fine-tune CodeReviewer to re-rank the top-100 candidate patches. You can refer to the code within [Phase-2](./Phase-2) to reuse the code for fine-tuning.
+- Re-ranking via fine-tuning: We fine-tune CodeReviewer to re-rank the top-100 candidate patches. You can refer to the code within [Phase_2](./Phase_2) to reuse the code for fine-tuning.
 
