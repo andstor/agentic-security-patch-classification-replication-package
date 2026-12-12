@@ -38,6 +38,7 @@ def main():
     parser.add_argument("--subset", type=str, default="PatchFinder_top10", help="Subset of the dataset to use")
     parser.add_argument("--split", type=str, default="test", help="Dataset split to use")
     parser.add_argument("--model", type=str, default="Qwen/Qwen3-235B-A22B-Instruct-2507", help="Model to use for inference")
+    parser.add_argument("--max-steps", type=int, default=20, help="Maximum number of agent steps per example (default: 20)")
     parser.add_argument("--openai-api-endpoint", type=str, default="http://localhost:8000/v1", help="OpenAI API compatible endpoint")
     parser.add_argument("--openai-api-key", type=str, default="", help="OpenAI API key")
     parser.add_argument("--trace", action="store_true", help="Enable tracing of spans")
@@ -122,7 +123,7 @@ def main():
     
     classifier = PatchClassifier(
         model=model,
-        max_steps=20,  # Set the maximum steps for the agent
+        max_steps=args.max_steps,
         return_full_result=True,
         local_dir=args.local_dir,
         log_file=args.log_file
