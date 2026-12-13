@@ -14,12 +14,12 @@ RUN pip install --upgrade pip
 RUN pip install -r /tmp/requirements.txt
 RUN pip install --upgrade setuptools
 
-# Install Joern in /usr/local/bin
+# Install pinned Joern with command symlinks in /usr/local/bin
 WORKDIR /tmp
 RUN wget https://github.com/joernio/joern/releases/download/v4.0.426/joern-install.sh && \
     chmod +x joern-install.sh && \
-    ./joern-install.sh --dest /usr/local/bin && \
-    rm joern-install.sh
+    ./joern-install.sh --version=v4.0.426 --install-dir=/opt/joern && \
+    rm joern-install.sh joern-cli.zip
 
 
 # Set working directory for project

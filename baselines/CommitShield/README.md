@@ -1,9 +1,14 @@
 
 
-Build docker image
+Build the Docker image from this directory:
 ```bash
 docker build -t commitshield .
 ```
+
+The image pins both the Joern installer and CLI archive to v4.0.426. The installer
+runs with `--version=v4.0.426 --install-dir=/opt/joern`, installs Joern under
+`/opt/joern`, and creates command symlinks in `/usr/local/bin`. The downloaded
+installer and ZIP archive are removed after installation.
 
 Prepare directories
 ```bash
