@@ -84,7 +84,7 @@ def main(args):
 import argparse
 def parse_args():
     parser = argparse.ArgumentParser(description="Compute lexical similarity for CVE-commit dataset.")
-    parser.add_argument("--output_dir", type=str, default='../../data/baselines/LLM4VFD/3aspect_summaries', help="Output directory for lexical similarity CSVs")
+    parser.add_argument("--output-dir", type=str, default='../../data/baselines/LLM4VFD/3aspect_summaries', help="Output directory for lexical similarity CSVs")
     parser.add_argument("--openai-api-endpoint", type=str, default="http://localhost:8000/v1", help="OpenAI API compatible endpoint")
     parser.add_argument("--openai-api-key", type=str, default="", help="OpenAI API key")
     parser.add_argument("--model", type=str, default="Qwen/Qwen3-235B-A22B-Instruct-2507", help="Model to use for inference")
