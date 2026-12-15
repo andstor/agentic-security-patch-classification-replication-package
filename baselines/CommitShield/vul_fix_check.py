@@ -15,6 +15,7 @@ from tree_sitter import Language, Parser
 from tqdm import tqdm
 from datasets import load_dataset, concatenate_datasets
 from utils import get_func, EXT_TO_LANG
+from repo_prefetch import RepoPrefetch, group_by_repository, repository_candidates
 
 
 
@@ -506,6 +507,9 @@ def get_repo(url):
 
 def repo_download(url_git, repo, sha, args):
     download_path = args.local_dir + "/repos/" + repo
+    prefetch = getattr(args, "repo_prefetch", None)
+    if prefetch is not None:
+        prefetch.install(url_git, download_path)
     if not os.path.exists(download_path):
         cmd = ['git', 'clone', url_git, download_path]
         result = subprocess.run(cmd, check=True)
@@ -948,9 +952,21 @@ def main(args):
     else:
         os.makedirs(args.output_dir, exist_ok=True)
         resumable_ds = cands_ds
-    
-    
-    for example in tqdm(resumable_ds):
+
+    resumable_ds = group_by_repository(resumable_ds)
+    repos = resumable_ds["repo"] if args.prefetch_repos else []
+    with RepoPrefetch(repos, args.local_dir, args.prefetch_repos,
+                      args.prefetch_workers) as prefetch:
+        args.repo_prefetch = prefetch
+        try:
+            evaluate_candidates(resumable_ds, cve_ds, cve_index, output_file, args)
+        finally:
+            del args.repo_prefetch
+
+
+def evaluate_candidates(resumable_ds, cve_ds, cve_index, output_file, args):
+    for example in tqdm(repository_candidates(resumable_ds, args.repo_prefetch),
+                        total=len(resumable_ds)):
         analysis = vulnerability_fix = error = None
         url = f"https://github.com/{example['repo']}/commit/{example['commit_id']}"
         try:
@@ -991,8 +1007,6 @@ def main(args):
             }) + "\n")
             f.flush()
             
-        if args.low_space:
-            repo_size(url, args)
 
 
 
@@ -1008,8 +1022,13 @@ def parse_args():
     parser.add_argument("--openai-api-key", type=str, default="", help="OpenAI API key for generative model")
     parser.add_argument("--model", type=str, default="Qwen/Qwen3-235B-A22B-Instruct-2507", help="Model that is used for inference")
     parser.add_argument("--local-dir", type=str, default="./tmp", help="Local directory for storing temporary files")
-    parser.add_argument("--low-space", action="store_true", help="If set, will delete cloned repositories smaller than 1GB to save space")
-    return parser.parse_args()
+    parser.add_argument("--low-space", action="store_true", help="Legacy option; clones of every size are now deleted after each repository group")
+    parser.add_argument("--prefetch-repos", type=int, default=0, help="Prepare the next X distinct repositories in the background (0 disables)")
+    parser.add_argument("--prefetch-workers", type=int, default=2, help="Maximum concurrent background clones")
+    args = parser.parse_args()
+    if args.prefetch_repos < 0 or args.prefetch_workers < 1:
+        parser.error("--prefetch-repos must be nonnegative and --prefetch-workers must be positive")
+    return args
 
 
 if __name__ == "__main__":
