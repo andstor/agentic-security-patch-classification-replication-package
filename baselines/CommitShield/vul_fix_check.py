@@ -16,6 +16,7 @@ from tqdm import tqdm
 from datasets import load_dataset, concatenate_datasets
 from utils import get_func, EXT_TO_LANG
 from repo_prefetch import RepoPrefetch, group_by_repository, repository_candidates
+from repo_workers import parallel_records
 
 
 
@@ -954,6 +955,19 @@ def main(args):
         resumable_ds = cands_ds
 
     resumable_ds = group_by_repository(resumable_ds)
+    if getattr(args, "repo_workers", 1) > 1:
+        groups = {}
+        for example in resumable_ds:
+            groups.setdefault(example["repo"], []).append(example)
+        descriptions = {cve: cve_ds[index]["desc"] for cve, index in cve_index.items()}
+        records = parallel_records(list(groups.values()), descriptions, args, evaluate_example)
+        try:
+            for record in tqdm(records, total=len(resumable_ds)):
+                if record is not None:
+                    append_record(output_file, record)
+        finally:
+            records.close()
+        return
     repos = resumable_ds["repo"] if args.prefetch_repos else []
     with RepoPrefetch(repos, args.local_dir, args.prefetch_repos,
                       args.prefetch_workers) as prefetch:
@@ -967,45 +981,51 @@ def main(args):
 def evaluate_candidates(resumable_ds, cve_ds, cve_index, output_file, args):
     for example in tqdm(repository_candidates(resumable_ds, args.repo_prefetch),
                         total=len(resumable_ds)):
-        analysis = vulnerability_fix = error = None
-        url = f"https://github.com/{example['repo']}/commit/{example['commit_id']}"
         try:
             desc = cve_ds[cve_index[example["cve"]]]["desc"]
         except KeyError:
             continue
-        
-        try:
-            usage = {"input_tokens":0, "output_tokens":0}
-            all_results = all_process(url, usage, args)
-            analysis = all_results['analyze']
-            vulnerability_fix = all_results['answer']
-        except Exception as e:
-            print(f"Error processing {url}: {e}")
-            error = str(e)
-            
-        with open(output_file, "a") as f:
-            f.write(json.dumps({
-                "input": {
-                    "cve": example["cve"],
-                    "desc": desc,
-                    "repo": example["repo"],
-                    "commit_id": example["commit_id"],
-                    "commit_message": example["commit_message"],
-                    "diff": example["diff"],
-                    "label": example["label"]
-                },
-                "output": {
-                    "analysis": analysis,
-                    "vulnerability_fix": vulnerability_fix,
-                    "error": error
-                },
-                "metadata": {
-                    "description": args.subset,
-                    "model": args.model,
-                    "usage": usage,
-                }
-            }) + "\n")
-            f.flush()
+        append_record(output_file, evaluate_example(example, desc, args))
+
+
+def evaluate_example(example, desc, args):
+    analysis = vulnerability_fix = error = None
+    url = f"https://github.com/{example['repo']}/commit/{example['commit_id']}"
+    try:
+        usage = {"input_tokens":0, "output_tokens":0}
+        all_results = all_process(url, usage, args)
+        analysis = all_results['analyze']
+        vulnerability_fix = all_results['answer']
+    except Exception as e:
+        print(f"Error processing {url}: {e}")
+        error = str(e)
+    return {
+        "input": {
+            "cve": example["cve"],
+            "desc": desc,
+            "repo": example["repo"],
+            "commit_id": example["commit_id"],
+            "commit_message": example["commit_message"],
+            "diff": example["diff"],
+            "label": example["label"]
+        },
+        "output": {
+            "analysis": analysis,
+            "vulnerability_fix": vulnerability_fix,
+            "error": error
+        },
+        "metadata": {
+            "description": args.subset,
+            "model": args.model,
+            "usage": usage,
+        }
+    }
+
+
+def append_record(output_file, record):
+    with open(output_file, "a") as f:
+        f.write(json.dumps(record) + "\n")
+        f.flush()
             
 
 
@@ -1025,9 +1045,12 @@ def parse_args():
     parser.add_argument("--low-space", action="store_true", help="Legacy option; clones of every size are now deleted after each repository group")
     parser.add_argument("--prefetch-repos", type=int, default=0, help="Prepare the next X distinct repositories in the background (0 disables)")
     parser.add_argument("--prefetch-workers", type=int, default=2, help="Maximum concurrent background clones")
+    parser.add_argument("--repo-workers", type=int, default=1, help="Isolated processes evaluating repository groups concurrently (default: serial)")
     args = parser.parse_args()
     if args.prefetch_repos < 0 or args.prefetch_workers < 1:
         parser.error("--prefetch-repos must be nonnegative and --prefetch-workers must be positive")
+    if args.repo_workers < 1:
+        parser.error("--repo-workers must be positive")
     return args
 
 

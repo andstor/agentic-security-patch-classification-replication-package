@@ -28,5 +28,6 @@ WORKDIR /workspace/
 # Copy project files
 COPY vul_fix_check.py ./vul_fix_check.py
 COPY repo_prefetch.py ./repo_prefetch.py
+COPY repo_workers.py ./repo_workers.py
 COPY utils.py ./utils.py
 COPY vendor ./vendor

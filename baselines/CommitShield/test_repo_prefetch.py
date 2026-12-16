@@ -207,7 +207,7 @@ class RepoPrefetchTests(unittest.TestCase):
         source = Path(__file__).with_name("vul_fix_check.py").read_text()
         nodes = [node for node in ast.parse(source).body
                  if isinstance(node, ast.FunctionDef)
-                 and node.name in {"main", "evaluate_candidates"}]
+                 and node.name in {"main", "evaluate_candidates", "evaluate_example", "append_record"}]
         candidates = CandidateDataset([
             {"repo": repo, "commit_id": str(index), "cve": cve,
              "commit_message": "message", "diff": "diff", "label": 0}
