@@ -26,8 +26,8 @@ The default `--prefetch-repos 0` disables prefetching.
   repository context is actually needed, then moves it into the existing
   `<local-dir>/repos` directory and checks out the required parent commit.
 - Failed prefetches fall back to the original on-demand clone path.
-- Pending obsolete clones are cancelled; running clones have a ten-minute
-  timeout. Shutdown waits for already-running clones to finish.
+- Pending obsolete clones are cancelled; running clones have no elapsed-time
+  limit. Shutdown waits for already-running clones to finish.
 - This is a lookahead/concurrency limit, **not a disk quota**. A completed
   group's unused clone is cancelled or awaited before deletion, so a late
   worker cannot recreate it. Future groups' clones remain available. Caches

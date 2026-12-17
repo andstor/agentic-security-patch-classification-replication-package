@@ -67,7 +67,6 @@ class RepoPrefetch:
             subprocess.run(
                 ["git", "clone", "--no-checkout", f"https://github.com/{repo}.git", str(temporary)],
                 check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                timeout=600,
             )
             os.replace(temporary, destination)
             return destination
