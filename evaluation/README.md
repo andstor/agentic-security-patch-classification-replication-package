@@ -28,7 +28,9 @@ same prompts and parsing. Like [main.py](main.py), its default dataset is
 **Inputs are the full CVE report plus the dataset diff**, not just the CVE
 description. The report is retrieved before inference through the existing
 `CVEReportTool`; it is not exposed as a model-callable tool. Successful reports
-are cached in `cve_reports.json` under the output directory. Inference uses one
+are cached only in memory for the lifetime of each CLI process; no shared report
+cache file is read or written. Existing `cve_reports.json` files are ignored.
+Inference uses one
 OpenAI-compatible chat-completion attempt per candidate, with automatic retries
 disabled. No agent, repository cloning, embeddings, or model-based output repair
 is used. A trace collector is only needed if `--trace` is enabled. Report
@@ -51,9 +53,11 @@ The raw response is archived before the JSONL record is appended; files are
 closed after each candidate. Existing CVE/commit pairs **including failures** are
 skipped on resume. The runner checks run settings and the presence of companion
 raw records before resuming. Use a different `--output-dir` when changing prompts
-or retrying failures; `--overwrite` replaces both result files but retains the
-report cache. A truncated JSONL record fails explicitly rather than being ignored.
-Do not run concurrent writers against the same run files or report cache.
+or retrying failures; `--overwrite` replaces both result files. Reports needed
+after a restart are fetched again. A truncated JSONL record fails explicitly
+rather than being ignored. Different model runs can share an output directory
+when their derived run names differ; do not run concurrent writers against the
+same JSONL or TAR files. The notebook retains its separate disk-cache behavior.
 
 Generation uses fixed settings matching the notebook: temperature `0.0` and
 maximum output tokens `4096`. These are retained in the raw request and trace,

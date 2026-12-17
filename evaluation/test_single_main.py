@@ -53,7 +53,7 @@ class SinglePassTests(unittest.TestCase):
         self.client.chat.completions.create.return_value = response()
         self.tool = Mock()
         self.tool.forward.return_value = "A full CVE report, with CWE and CVSS information."
-        self.reports = runner.ReportCache(self.directory / "cve_reports.json", self.tool)
+        self.reports = runner.ReportCache(tool=self.tool)
 
     def run_rows(self, rows):
         with patch("tqdm.tqdm", side_effect=lambda rows, **kwargs: rows):
@@ -129,21 +129,33 @@ class SinglePassTests(unittest.TestCase):
         self.assertIn("no commit diff", output["error"])
         for report in ("", "Error fetching CVE details: offline", "CVE not yet in NVD - No details available", None):
             with self.subTest(report=report):
-                reports = runner.ReportCache(self.directory / "absent.json", Mock())
+                reports = runner.ReportCache(tool=Mock())
                 reports.tool.forward.return_value = report
                 output, _ = runner.evaluate(EXAMPLE, self.client, reports, self.args)
                 self.assertIn("CVE report unavailable", output["error"])
-                self.assertFalse(reports.path.exists())
+                self.assertEqual(reports.cache, {})
+                reports.tool.forward.return_value = "Available report"
+                self.assertEqual(reports.get(EXAMPLE["cve"]), "Available report")
+                self.assertEqual(reports.tool.forward.call_count, 2)
         self.client.chat.completions.create.assert_not_called()
 
-    def test_successful_report_cache_survives_restart(self):
+    def test_successful_reports_cached_in_memory_without_file_access(self):
+        with patch.object(Path, "open", side_effect=AssertionError("Cache must not access disk")):
+            cache = runner.ReportCache(tool=self.tool)
+            self.assertEqual(cache.get(EXAMPLE["cve"]), self.tool.forward.return_value)
+            self.assertEqual(cache.get(EXAMPLE["cve"]), self.tool.forward.return_value)
+        self.tool.forward.assert_called_once_with(cve_id=EXAMPLE["cve"])
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_report_cache_is_isolated_between_runs(self):
         self.reports.get(EXAMPLE["cve"])
-        self.reports.get(EXAMPLE["cve"])
-        self.tool.forward.assert_called_once()
-        replacement_tool = Mock(side_effect=AssertionError("Must use cache"))
-        cache = runner.ReportCache(self.reports.path, replacement_tool)
-        self.assertEqual(cache.get(EXAMPLE["cve"]), self.tool.forward.return_value)
-        replacement_tool.forward.assert_not_called()
+        replacement_tool = Mock()
+        replacement_tool.forward.return_value = "A report fetched by another run"
+        cache = runner.ReportCache(tool=replacement_tool)
+        self.assertEqual(cache.get(EXAMPLE["cve"]), replacement_tool.forward.return_value)
+        replacement_tool.forward.assert_called_once_with(cve_id=EXAMPLE["cve"])
+        self.assertEqual(self.reports.get(EXAMPLE["cve"]), self.tool.forward.return_value)
+        self.assertIsNot(cache.cache, self.reports.cache)
 
     def test_save_all_fields_and_resume_errors_and_successes(self):
         self.client.chat.completions.create.side_effect = [response(), ConnectionError("offline")]
@@ -178,13 +190,14 @@ class SinglePassTests(unittest.TestCase):
 
     def test_overwrite_replaces_both_artifacts_not_cache(self):
         output_path, archive_path = self.run_rows([EXAMPLE])
-        cached = self.reports.path.read_bytes()
+        cached = self.reports.cache.copy()
         self.args.overwrite = True
         self.run_rows([{**EXAMPLE, "commit_id": "replacement"}])
         self.assertEqual(len(output_path.read_text().splitlines()), 1)
         with tarfile.open(archive_path) as archive:
             self.assertEqual(archive.getnames(), [f"{EXAMPLE['cve']}_replacement.pkl"])
-        self.assertEqual(self.reports.path.read_bytes(), cached)
+        self.assertEqual(self.reports.cache, cached)
+        self.tool.forward.assert_called_once()
 
     def test_resume_rejects_settings_changes_and_missing_archive(self):
         _, archive_path = self.run_rows([EXAMPLE])
@@ -211,11 +224,16 @@ class SinglePassTests(unittest.TestCase):
     def test_cli_client_disables_retries_and_uses_matching_flags(self):
         client_module = MagicMock()
         dataset_module = Mock()
+        # A legacy shared cache must neither be read nor modified by new runs.
+        legacy_cache = self.directory / "cve_reports.json"
+        legacy_cache.write_text("invalid legacy cache", encoding="utf-8")
         with patch.dict(sys.modules, {"openai": client_module, "datasets": dataset_module}), patch.object(runner, "run") as run:
             runner.main(["--output-dir", str(self.directory), "--model", "test/model", "--openai-api-endpoint", "http://localhost:1234/v1", "--openai-api-key", "private-test-key"])
         client_module.OpenAI.assert_called_once_with(base_url="http://localhost:1234/v1", api_key="private-test-key", max_retries=0, timeout=120.0)
         dataset_module.load_dataset.assert_called_once_with("andstor/cvevc_candidates", "PatchFinder_top10", split="test")
         run.assert_called_once()
+        self.assertEqual(run.call_args.args[3].cache, {})
+        self.assertEqual(legacy_cache.read_text(encoding="utf-8"), "invalid legacy cache")
 
     def test_argument_validation_and_environment(self):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "environment-key", "OPENAI_BASE_URL": "http://example.test/v1"}):

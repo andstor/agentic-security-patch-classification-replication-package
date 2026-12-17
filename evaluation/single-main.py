@@ -3,7 +3,8 @@
 Run from the repository root with ``python evaluation/single-main.py --help``.
 JSONL contains parsed predictions; the companion TAR preserves raw requests and
 responses as dictionaries, not agent RunResult objects. Never unpickle untrusted
-archives. Only one process should write a given run or report-cache file.
+archives. Only one process should write a given run's output files. CVE reports
+are cached in memory per process, not shared through a report-cache file.
 """
 
 import argparse
@@ -14,7 +15,6 @@ import os
 import pickle
 import sys
 import tarfile
-import tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -75,7 +75,7 @@ def parse_args(argv=None):
     parser.add_argument("--output-dir", type=Path, default=Path("data/output"))
     parser.add_argument("--trace", action="store_true", help="Export one OpenInference LLM span per generation attempt")
     parser.add_argument("--collector-endpoint", default="http://localhost:4318/v1/traces", help="OTLP/HTTP tracing collector, as in main.py")
-    parser.add_argument("--overwrite", action="store_true", help="Replace this run's JSONL and TAR; preserve the report cache")
+    parser.add_argument("--overwrite", action="store_true", help="Replace this run's JSONL and TAR")
     parser.add_argument("--log-file", type=Path, help="Optional log file, in addition to console logging")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"])
     args = parser.parse_args(argv)
@@ -150,14 +150,11 @@ def trace_response(span, response):
 
 
 class ReportCache:
-    """Persist successful reports; retrieval is outside the model's inference."""
+    """Cache successful reports in memory; retrieval stays outside inference."""
 
-    def __init__(self, path, tool=None):
-        self.path = Path(path)
+    def __init__(self, tool=None):
         self.tool = tool
-        self.cache = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
-        if not isinstance(self.cache, dict):
-            raise TypeError("CVE report cache must be a JSON object")
+        self.cache = {}
 
     def get(self, cve_id):
         if cve_id in self.cache:
@@ -175,19 +172,7 @@ class ReportCache:
             ("Error fetching CVE details:", "CVE not yet in NVD")
         ):
             raise ValueError(f"CVE report unavailable for {cve_id}: {report}")
-        if cve_id not in self.cache:
-            updated = {**self.cache, cve_id: report}
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = None
-            try:
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as handle:
-                    temporary = Path(handle.name)
-                    json.dump(updated, handle, indent=2)
-                temporary.replace(self.path)
-                self.cache = updated
-            finally:
-                if temporary is not None:
-                    temporary.unlink(missing_ok=True)
+        self.cache[cve_id] = report
         return report
 
 
@@ -343,7 +328,7 @@ def main(argv=None):
     from datasets import load_dataset
     from openai import OpenAI
     dataset = load_dataset(args.dataset, args.subset, split=args.split)
-    reports = ReportCache(args.output_dir / "cve_reports.json")
+    reports = ReportCache()
     with tracing(args) as tracer, OpenAI(
         base_url=args.openai_api_endpoint, api_key=args.openai_api_key,
         max_retries=0, timeout=120.0,
