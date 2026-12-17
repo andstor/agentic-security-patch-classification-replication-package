@@ -13,5 +13,5 @@ RUN pip3 install -r /tmp/requirements.txt
 WORKDIR /workspace/
 
 #COPY  .env ./.env
-COPY  main.py ./main.py
+COPY  main.py single-main.py ./
 COPY  --from=rootcontext ./src ./src
