@@ -38,7 +38,7 @@ def main():
     parser.add_argument("--subset", type=str, default="PatchFinder_top10", help="Subset of the dataset to use")
     parser.add_argument("--split", type=str, default="test", help="Dataset split to use")
     parser.add_argument("--model", type=str, default="Qwen/Qwen3-235B-A22B-Instruct-2507", help="Model to use for inference")
-    parser.add_argument("--max-steps", type=int, default=20, help="Maximum number of agent steps per example (default: 20)")
+    parser.add_argument("--max-steps", type=int, help="Agent step limit (default: 20); explicit limits append _Nsteps to result filenames")
     parser.add_argument("--openai-api-endpoint", type=str, default="http://localhost:8000/v1", help="OpenAI API compatible endpoint")
     parser.add_argument("--openai-api-key", type=str, default="", help="OpenAI API key")
     parser.add_argument("--trace", action="store_true", help="Enable tracing of spans")
@@ -76,6 +76,9 @@ def main():
     health_url = args.openai_api_endpoint.replace("/v1", "/health")
     
     project_name = args.subset + "_" + model.model_id.split("/")[-1]
+    output_name = project_name
+    if args.max_steps is not None:
+        output_name += f"_{args.max_steps}steps"
     logger.info(f"Project name: {project_name}")
 
     if args.trace:
@@ -104,7 +107,7 @@ def main():
     # Load the dataset
     dataset = load_dataset(args.dataset, args.subset, split=args.split)
 
-    output_file = os.path.join(args.output_dir, f"{project_name}.jsonl")
+    output_file = os.path.join(args.output_dir, f"{output_name}.jsonl")
 
     if not args.overwrite and os.path.exists(output_file): # Resume from existing data
         logger.info(f"⏭️  Output file {output_file} already exists. Resuming from existing data.")
@@ -123,7 +126,7 @@ def main():
     
     classifier = PatchClassifier(
         model=model,
-        max_steps=args.max_steps,
+        max_steps=args.max_steps if args.max_steps is not None else 20,
         return_full_result=True,
         local_dir=args.local_dir,
         log_file=args.log_file
@@ -169,7 +172,7 @@ def main():
         import tarfile
         import io
         
-        tarfile_path = os.path.join(args.output_dir, f"{project_name}.tar")
+        tarfile_path = os.path.join(args.output_dir, f"{output_name}.tar")
         filename = f"{example['cve']}_{example['commit_id']}.pkl"
 
         with tarfile.open(tarfile_path, "a") as tar:

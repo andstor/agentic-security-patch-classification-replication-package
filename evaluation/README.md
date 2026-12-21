@@ -169,6 +169,11 @@ docker compose -f docker-compose.collect.yml up
 ```
 
 Run evaluation
+
+Passing `--max-steps 5` appends `_5steps` before both `.jsonl` and `.tar`.
+Resume uses the same suffix. Omitting the flag keeps the original filenames
+and the 20-step default; explicitly passing `--max-steps 20` uses `_20steps`.
+
 ```bash
 docker run \
   -it \
