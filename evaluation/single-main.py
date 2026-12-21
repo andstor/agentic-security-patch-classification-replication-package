@@ -17,6 +17,7 @@ import pickle
 import sys
 import tarfile
 import tempfile
+from collections import Counter
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -269,9 +270,27 @@ def evaluate(example, client, reports, args, tracer=None):
     return output, raw
 
 
+def row_key(example, counts):
+    # Rank distinguishes repeated PatchFinder candidates. Count exact repeats
+    # too, including datasets that do not provide ranks.
+    key = (example["cve"], example["commit_id"], example.get("rank"))
+    counts[key] += 1
+    return (*key, counts[key])
+
+
+def member_name(key):
+    cve, commit, rank, occurrence = key
+    suffix = f"_rank{rank}" if rank is not None else ""
+    if occurrence > 1:
+        suffix += f"_occurrence{occurrence}"
+    return f"{cve}_{commit}{suffix}.pkl"
+
+
 def processed_ids(output_file, archive_file, metadata, *, retry_errors=False):
     """Reject incompatible runs or missing raw records rather than silently mix."""
     processed = set()
+    counts = Counter()
+    expected_members = set()
     retries = set()
     if not output_file.exists():
         if retry_errors:
@@ -281,7 +300,9 @@ def processed_ids(output_file, archive_file, metadata, *, retry_errors=False):
         for line_number, line in enumerate(handle, 1):
             try:
                 record = json.loads(line)
-                key = (record["input"]["cve"], record["input"]["commit_id"])
+                key = row_key(record["input"], counts)
+                # Older runs saved one unranked member per CVE/commit pair.
+                expected_members.add(record["metadata"].get("raw_member", f"{key[0]}_{key[1]}.pkl"))
                 if not retry_errors and record["metadata"].get("cve_reports_sha256") != metadata.get("cve_reports_sha256"):
                     raise ValueError("CVE report source differs; use another --output-dir")
                 for name, value in metadata.items():
@@ -294,8 +315,6 @@ def processed_ids(output_file, archive_file, metadata, *, retry_errors=False):
                     if name in record["metadata"] and record["metadata"][name] != value:
                         raise ValueError(f"Run setting {name!r} differs; use another --output-dir or --overwrite")
                 if retry_errors:
-                    if key in processed:
-                        raise ValueError(f"Duplicate candidate: {key}")
                     output = record["output"]
                     if output["answer"] is None and (output["error"] or "").startswith(
                         f"ValueError: CVE report unavailable for {key[0]}:"
@@ -311,22 +330,23 @@ def processed_ids(output_file, archive_file, metadata, *, retry_errors=False):
             raise ValueError("Cannot resume: companion raw-response TAR is missing")
         with tarfile.open(archive_file, "r") as archive:
             names = set(archive.getnames())
-        missing = [key for key in processed if f"{key[0]}_{key[1]}.pkl" not in names]
+        missing = expected_members - names
         if missing:
             raise ValueError(f"Cannot resume: raw-response TAR lacks {len(missing)} saved predictions")
     return processed
 
 
-def evaluate_and_archive(example, client, reports, args, tracer, metadata, archive_file):
+def evaluate_and_archive(example, client, reports, args, tracer, metadata, archive_file, key):
     output, raw = evaluate(example, client, reports, args, tracer=tracer)
     response = raw["response"]
     record_metadata = {**metadata, "usage": response.get("usage") if response else None}
+    record_metadata["raw_member"] = member_name(key)
     if args.trace:
         record_metadata["trace_id"] = raw.get("trace_id")
     record = {"input": example, "output": output, "metadata": record_metadata}
     raw["metadata"] = record_metadata
     payload = pickle.dumps(raw)
-    info = tarfile.TarInfo(name=f"{example['cve']}_{example['commit_id']}.pkl")
+    info = tarfile.TarInfo(name=record_metadata["raw_member"])
     info.size = len(payload)
     with tarfile.open(archive_file, "a") as archive:
         archive.addfile(info, io.BytesIO(payload))
@@ -341,19 +361,21 @@ def retry_report_errors(args, client, reports, tracer, metadata, output_file, ar
         logger.info("No missing CVE reports to retry in %s", output_file)
         return
     if reports.digest is not None:
-        reports.require({cve for cve, _ in retries})
+        reports.require({key[0] for key in retries})
     if not archive_file.exists():
         logger.warning("Original TAR missing; new archive will contain only retried candidates")
     failures = 0
+    counts = Counter()
     temp = tempfile.NamedTemporaryFile(dir=output_file.parent, delete=False)
     try:
         with temp, output_file.open("rb") as source:
             for line in tqdm(source, unit=" rows"):
                 example = json.loads(line)["input"]
-                if (example["cve"], example["commit_id"]) not in retries:
+                key = row_key(example, counts)
+                if key not in retries:
                     temp.write(line)
                     continue
-                record = evaluate_and_archive(example, client, reports, args, tracer, metadata, archive_file)
+                record = evaluate_and_archive(example, client, reports, args, tracer, metadata, archive_file, key)
                 temp.write((json.dumps(record) + "\n").encode("utf-8"))
                 if record["output"]["error"] is not None:
                     failures += 1
@@ -381,20 +403,20 @@ def run(args, dataset, client, reports, tracer=None):
         retry_report_errors(args, client, reports, tracer, metadata, output_file, archive_file)
         return output_file, archive_file
     processed = processed_ids(output_file, archive_file, metadata)
+    counts = Counter()
     saved = failures = 0
     for example in tqdm(dataset, smoothing=0.1):
-        key = (example["cve"], example["commit_id"])
+        key = row_key(example, counts)
         if key in processed:
             continue
-        record = evaluate_and_archive(example, client, reports, args, tracer, metadata, archive_file)
+        record = evaluate_and_archive(example, client, reports, args, tracer, metadata, archive_file, key)
         with output_file.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
             handle.flush()
-        processed.add(key)
         saved += 1
         if record["output"]["error"] is not None:
             failures += 1
-            logger.warning("Evaluation failed for %s / %s; error saved in JSONL", *key)
+            logger.warning("Evaluation failed for %s / %s; error saved in JSONL", *key[:2])
     logger.info("Saved %s new records (%s errors). Predictions: %s; raw responses: %s", saved, failures, output_file, archive_file)
     return output_file, archive_file
 

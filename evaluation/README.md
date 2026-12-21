@@ -57,15 +57,19 @@ Each run saves:
   answer/confidence/explanation or error, model/dataset metadata, and token
   usage when returned by the endpoint. Ground-truth labels are saved but never
   included in the model request.
-- A matching `.tar`: one `<CVE>_<commit>.pkl` member per evaluated pair containing
+- A matching `.tar`: one member per evaluated row, named in `metadata.raw_member`, containing
   the exact messages (including the report), generation request parameters, full
   response dictionary including usage/finish reason, error, and run metadata.
   These are dictionaries, **not agent `RunResult` objects**. Only unpickle trusted
   archives. API keys are not included in the saved request parameters.
 
 The raw response is archived before the JSONL record is appended; files are
-closed after each candidate. Existing CVE/commit pairs **including failures** are
-skipped on resume. The runner checks run settings and the presence of companion
+closed after each candidate. Each dataset row gets its own evaluation, even
+when the CVE and commit repeat. Resume skips only saved occurrences (including
+failures), matched by CVE, commit, rank and occurrence number within that group.
+Keep the dataset order stable across restarts. Ranked TAR members use
+`<CVE>_<commit>_rank<rank>.pkl`; exact repeats add an `_occurrence<N>` suffix.
+The runner checks run settings and the presence of companion
 raw records before resuming. Use a different `--output-dir` when changing prompts
 or use `--overwrite` to replace both result files. Reports needed
 after a restart are fetched again. A truncated JSONL record fails explicitly
@@ -88,7 +92,7 @@ model and parsing errors, stay unchanged. A new report snapshot is allowed;
 its digest is recorded only on the retried rows. Do not combine with `--overwrite`.
 
 The JSONL is replaced atomically after the pass. New raw attempts are appended
-to the TAR (the latest member for a pair supersedes earlier ones). If the TAR
+to the TAR (the latest member for a row supersedes earlier ones). If the TAR
 is missing, the new archive contains only retries. An interrupted pass leaves
 the original JSONL intact, so restarting may repeat attempts.
 

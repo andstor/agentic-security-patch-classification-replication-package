@@ -235,12 +235,28 @@ class SinglePassTests(unittest.TestCase):
             self.run_rows(None)
         self.assertEqual(path.read_bytes(), before)
 
-    def test_resume_and_duplicate_pairs_skipped(self):
-        rows = [EXAMPLE, {**EXAMPLE, "commit_id": "second"}]
-        self.run_rows([EXAMPLE])
-        self.run_rows([EXAMPLE])
-        self.client.chat.completions.create.assert_called_once()
-        self.run_rows([EXAMPLE, EXAMPLE, rows[1], rows[1]])
+    def test_each_rank_and_exact_repeat_evaluated_once_across_resume(self):
+        rows = [{**EXAMPLE, "rank": 1}, {**EXAMPLE, "rank": 2}, EXAMPLE, EXAMPLE]
+        self.run_rows(rows[:1])
+        path, archive = self.run_rows(rows)
+        self.run_rows(rows)
+        self.assertEqual(self.client.chat.completions.create.call_count, len(rows))
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual([r["input"] for r in records], rows)
+        with tarfile.open(archive) as raw:
+            self.assertEqual(len(set(raw.getnames())), len(rows))
+            self.assertEqual(raw.getnames(), [r["metadata"]["raw_member"] for r in records])
+
+    def test_retry_replaces_only_failed_rank(self):
+        rows = [{**EXAMPLE, "rank": rank} for rank in (1, 2)]
+        self.tool.forward.side_effect = ["Error fetching CVE details: offline", "Available"]
+        path, _ = self.run_rows(rows)
+        success = path.read_bytes().splitlines()[1]
+        self.args.retry_errors = True
+        self.run_rows(None)
+        lines = path.read_bytes().splitlines()
+        self.assertEqual(lines[1], success)
+        self.assertIsNone(json.loads(lines[0])["output"]["error"])
         self.assertEqual(self.client.chat.completions.create.call_count, 2)
 
     def test_overwrite_replaces_both_artifacts_not_cache(self):
