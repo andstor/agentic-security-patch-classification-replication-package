@@ -37,6 +37,17 @@ class CVEReportTool(Tool):
         
         base_url = "https://services.nvd.nist.gov/rest/json/cves/2.0"
         params = {"cveId": cve_id}
+        try:
+            response = requests.get(base_url, params=params).json()
+            if not response.get('vulnerabilities'):
+                return "CVE not yet in NVD - No details available"
+            return self.format_report(response['vulnerabilities'][0]['cve'])
+        except Exception as e:
+            return f"Error fetching CVE details: {str(e)}"
+
+    @staticmethod
+    def format_report(cve):
+        cve_id = cve['id']
         language = "en"
         scores = ""
         weaknesses = "No weaknesses defined"
@@ -47,13 +58,6 @@ class CVEReportTool(Tool):
         evaluator_details = ""
 
         try:
-            response = requests.get(base_url, params=params).json()
-            
-            if 'vulnerabilities' not in response or not response['vulnerabilities']:
-                return "CVE not yet in NVD - No details available"
-
-            cve = response['vulnerabilities'][0]['cve']
-
             # CVSS Scores
             if 'cvssMetricV31' in cve['metrics']:
                 for score in cve['metrics']['cvssMetricV31']:
@@ -220,5 +224,5 @@ Status: {cve['vulnStatus']}
 
             return new_content
 
-        except Exception as e:
-            return f"Error fetching CVE details: {str(e)}"
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError(f"Invalid NVD record for {cve_id}: {exc}") from exc

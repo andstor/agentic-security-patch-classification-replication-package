@@ -3,11 +3,12 @@
 Run from the repository root with ``python evaluation/single-main.py --help``.
 JSONL contains parsed predictions; the companion TAR preserves raw requests and
 responses as dictionaries, not agent RunResult objects. Never unpickle untrusted
-archives. Only one process should write a given run's output files. CVE reports
-are cached in memory per process, not shared through a report-cache file.
+archives. Only one process should write a given run's output files. Use
+--cve-reports-file to replace live NVD retrieval with a fixed JSONL snapshot.
 """
 
 import argparse
+import hashlib
 import io
 import json
 import logging
@@ -15,6 +16,7 @@ import os
 import pickle
 import sys
 import tarfile
+import tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -73,9 +75,12 @@ def parse_args(argv=None):
     parser.add_argument("--openai-api-endpoint", default=os.getenv("OPENAI_BASE_URL") or "http://localhost:8000/v1")
     parser.add_argument("--openai-api-key", default=os.getenv("OPENAI_API_KEY") or "EMPTY")
     parser.add_argument("--output-dir", type=Path, default=Path("data/output"))
+    parser.add_argument("--cve-reports-file", type=Path, help="JSONL with cve and report fields covering the entire split (no NVD calls)")
     parser.add_argument("--trace", action="store_true", help="Export one OpenInference LLM span per generation attempt")
     parser.add_argument("--collector-endpoint", default="http://localhost:4318/v1/traces", help="OTLP/HTTP tracing collector, as in main.py")
-    parser.add_argument("--overwrite", action="store_true", help="Replace this run's JSONL and TAR")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--overwrite", action="store_true", help="Replace this run's JSONL and TAR")
+    mode.add_argument("--retry-errors", action="store_true", help="Retry only saved CVE report retrieval failures, in place")
     parser.add_argument("--log-file", type=Path, help="Optional log file, in addition to console logging")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"])
     args = parser.parse_args(argv)
@@ -149,29 +154,56 @@ def trace_response(span, response):
             span.set_attribute(f"llm.token_count.{target}", usage[source])
 
 
+def validate_report(cve_id, report):
+    if not isinstance(report, str) or not report.strip() or report.startswith(
+        ("Error fetching CVE details:", "CVE not yet in NVD")
+    ):
+        raise ValueError(f"CVE report unavailable for {cve_id}: {report}")
+
+
 class ReportCache:
     """Cache successful reports in memory; retrieval stays outside inference."""
 
     def __init__(self, tool=None):
         self.tool = tool
         self.cache = {}
+        self.digest = None
+
+    @classmethod
+    def from_jsonl(cls, path, required_ids):
+        reports = cls()
+        content = path.read_bytes()
+        reports.digest = hashlib.sha256(content).hexdigest()
+        for number, line in enumerate(io.BytesIO(content), 1):
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict) or set(row) != {"cve", "report"}:
+                    raise ValueError("Expected an object with cve and report fields")
+                key = row["cve"]
+                if not isinstance(key, str) or not key.strip() or key in reports.cache:
+                    raise ValueError(f"Invalid or duplicate CVE {key!r}")
+                validate_report(key, row["report"])
+                reports.cache[key] = row["report"]
+            except ValueError as exc:
+                raise ValueError(f"{path}:{number}: {exc}") from exc
+        reports.require(required_ids)
+        return reports
+
+    def require(self, required_ids):
+        missing = set(required_ids) - self.cache.keys()
+        if missing:
+            raise ValueError(f"Snapshot missing {len(missing)} CVE reports, including {min(missing)}")
 
     def get(self, cve_id):
-        if cve_id in self.cache:
-            report = self.cache[cve_id]
-        else:
-            if self.tool is None:
-                # Import only on a cache miss. This reuses the existing report
-                # formatter, but never exposes the tool to the model.
-                if str(ROOT) not in sys.path:
-                    sys.path.insert(0, str(ROOT))
-                from src.tools.cve_report_tool import CVEReportTool
-                self.tool = CVEReportTool()
-            report = self.tool.forward(cve_id=cve_id)
-        if not isinstance(report, str) or not report.strip() or report.startswith(
-            ("Error fetching CVE details:", "CVE not yet in NVD")
-        ):
-            raise ValueError(f"CVE report unavailable for {cve_id}: {report}")
+        if self.digest is not None or cve_id in self.cache:
+            return self.cache[cve_id]
+        if self.tool is None:
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            from src.tools.cve_report_tool import CVEReportTool
+            self.tool = CVEReportTool()
+        report = self.tool.forward(cve_id=cve_id)
+        validate_report(cve_id, report)
         self.cache[cve_id] = report
         return report
 
@@ -237,26 +269,43 @@ def evaluate(example, client, reports, args, tracer=None):
     return output, raw
 
 
-def processed_ids(output_file, archive_file, metadata):
+def processed_ids(output_file, archive_file, metadata, *, retry_errors=False):
     """Reject incompatible runs or missing raw records rather than silently mix."""
     processed = set()
+    retries = set()
     if not output_file.exists():
+        if retry_errors:
+            raise FileNotFoundError(f"Cannot retry without existing predictions: {output_file}")
         return processed
     with output_file.open(encoding="utf-8") as handle:
         for line_number, line in enumerate(handle, 1):
             try:
                 record = json.loads(line)
                 key = (record["input"]["cve"], record["input"]["commit_id"])
+                if not retry_errors and record["metadata"].get("cve_reports_sha256") != metadata.get("cve_reports_sha256"):
+                    raise ValueError("CVE report source differs; use another --output-dir")
                 for name, value in metadata.items():
+                    if retry_errors and name == "cve_reports_sha256":
+                        continue
                     if record["metadata"].get(name) != value:
                         raise ValueError(f"Run setting {name!r} differs; use another --output-dir or --overwrite")
                 # Older results may have used configurable generation settings.
                 for name, value in (("temperature", TEMPERATURE), ("max_tokens", MAX_TOKENS)):
                     if name in record["metadata"] and record["metadata"][name] != value:
                         raise ValueError(f"Run setting {name!r} differs; use another --output-dir or --overwrite")
+                if retry_errors:
+                    if key in processed:
+                        raise ValueError(f"Duplicate candidate: {key}")
+                    output = record["output"]
+                    if output["answer"] is None and (output["error"] or "").startswith(
+                        f"ValueError: CVE report unavailable for {key[0]}:"
+                    ):
+                        retries.add(key)
                 processed.add(key)
             except (ValueError, KeyError, TypeError) as exc:
                 raise ValueError(f"Invalid resume record at {output_file}:{line_number}: {exc}") from exc
+    if retry_errors:
+        return retries
     if processed:
         if not archive_file.exists():
             raise ValueError("Cannot resume: companion raw-response TAR is missing")
@@ -266,6 +315,53 @@ def processed_ids(output_file, archive_file, metadata):
         if missing:
             raise ValueError(f"Cannot resume: raw-response TAR lacks {len(missing)} saved predictions")
     return processed
+
+
+def evaluate_and_archive(example, client, reports, args, tracer, metadata, archive_file):
+    output, raw = evaluate(example, client, reports, args, tracer=tracer)
+    response = raw["response"]
+    record_metadata = {**metadata, "usage": response.get("usage") if response else None}
+    if args.trace:
+        record_metadata["trace_id"] = raw.get("trace_id")
+    record = {"input": example, "output": output, "metadata": record_metadata}
+    raw["metadata"] = record_metadata
+    payload = pickle.dumps(raw)
+    info = tarfile.TarInfo(name=f"{example['cve']}_{example['commit_id']}.pkl")
+    info.size = len(payload)
+    with tarfile.open(archive_file, "a") as archive:
+        archive.addfile(info, io.BytesIO(payload))
+    return record
+
+
+def retry_report_errors(args, client, reports, tracer, metadata, output_file, archive_file):
+    from tqdm import tqdm
+
+    retries = processed_ids(output_file, archive_file, metadata, retry_errors=True)
+    if not retries:
+        logger.info("No missing CVE reports to retry in %s", output_file)
+        return
+    if reports.digest is not None:
+        reports.require({cve for cve, _ in retries})
+    if not archive_file.exists():
+        logger.warning("Original TAR missing; new archive will contain only retried candidates")
+    failures = 0
+    temp = tempfile.NamedTemporaryFile(dir=output_file.parent, delete=False)
+    try:
+        with temp, output_file.open("rb") as source:
+            for line in tqdm(source, unit=" rows"):
+                example = json.loads(line)["input"]
+                if (example["cve"], example["commit_id"]) not in retries:
+                    temp.write(line)
+                    continue
+                record = evaluate_and_archive(example, client, reports, args, tracer, metadata, archive_file)
+                temp.write((json.dumps(record) + "\n").encode("utf-8"))
+                if record["output"]["error"] is not None:
+                    failures += 1
+                    logger.warning("Retry failed for %s / %s", example["cve"], example["commit_id"])
+        os.replace(temp.name, output_file)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+    logger.info("Retried %s missing-report rows (%s errors) in %s", len(retries), failures, output_file)
 
 
 def run(args, dataset, client, reports, tracer=None):
@@ -279,31 +375,24 @@ def run(args, dataset, client, reports, tracer=None):
         output_file.unlink(missing_ok=True)
         archive_file.unlink(missing_ok=True)
     metadata = run_metadata(args)
+    if reports.digest is not None:
+        metadata["cve_reports_sha256"] = reports.digest
+    if args.retry_errors:
+        retry_report_errors(args, client, reports, tracer, metadata, output_file, archive_file)
+        return output_file, archive_file
     processed = processed_ids(output_file, archive_file, metadata)
     saved = failures = 0
     for example in tqdm(dataset, smoothing=0.1):
         key = (example["cve"], example["commit_id"])
         if key in processed:
             continue
-        output, raw = evaluate(example, client, reports, args, tracer=tracer)
-        response = raw["response"]
-        record_metadata = {**metadata, "usage": response.get("usage") if response else None}
-        if args.trace:
-            record_metadata["trace_id"] = raw.get("trace_id")
-        record = {"input": example, "output": output, "metadata": record_metadata}
-        raw["metadata"] = record_metadata
-        payload = pickle.dumps(raw)
-        info = tarfile.TarInfo(name=f"{key[0]}_{key[1]}.pkl")
-        info.size = len(payload)
-        # Raw data first: never commit a JSONL row before archiving its response.
-        with tarfile.open(archive_file, "a") as archive:
-            archive.addfile(info, io.BytesIO(payload))
+        record = evaluate_and_archive(example, client, reports, args, tracer, metadata, archive_file)
         with output_file.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
             handle.flush()
         processed.add(key)
         saved += 1
-        if output["error"] is not None:
+        if record["output"]["error"] is not None:
             failures += 1
             logger.warning("Evaluation failed for %s / %s; error saved in JSONL", *key)
     logger.info("Saved %s new records (%s errors). Predictions: %s; raw responses: %s", saved, failures, output_file, archive_file)
@@ -327,8 +416,9 @@ def main(argv=None):
 
     from datasets import load_dataset
     from openai import OpenAI
-    dataset = load_dataset(args.dataset, args.subset, split=args.split)
-    reports = ReportCache()
+    dataset = None if args.retry_errors else load_dataset(args.dataset, args.subset, split=args.split)
+    reports = (ReportCache.from_jsonl(args.cve_reports_file, dataset.unique("cve") if dataset is not None else ())
+               if args.cve_reports_file else ReportCache())
     with tracing(args) as tracer, OpenAI(
         base_url=args.openai_api_endpoint, api_key=args.openai_api_key,
         max_retries=0, timeout=120.0,

@@ -139,6 +139,27 @@ class SinglePassTests(unittest.TestCase):
                 self.assertEqual(reports.tool.forward.call_count, 2)
         self.client.chat.completions.create.assert_not_called()
 
+    def test_jsonl_report_used_verbatim_and_resume_requires_same_snapshot(self):
+        path = self.directory / "reports.jsonl"
+        path.write_text(json.dumps({"cve": EXAMPLE["cve"], "report": 'Line one,\n"quoted"'}) + "\n", encoding="utf-8")
+        self.reports = runner.ReportCache.from_jsonl(path, [EXAMPLE["cve"]])
+        self.run_rows([EXAMPLE])
+        messages = self.client.chat.completions.create.call_args.kwargs["messages"]
+        self.assertIn('Line one,\n"quoted"', messages[1]["content"])
+        self.assertIsNone(self.reports.tool)
+        self.reports = runner.ReportCache(tool=self.tool)
+        with self.assertRaisesRegex(ValueError, "report source differs"):
+            self.run_rows([EXAMPLE])
+
+    def test_jsonl_rejects_missing_duplicate_malformed_and_failed_reports(self):
+        path = self.directory / "reports.jsonl"
+        valid = json.dumps({"cve": EXAMPLE["cve"], "report": "Available"}) + "\n"
+        for rows in ("", valid * 2, valid + "{", valid + "[]",
+                     json.dumps({"cve": EXAMPLE["cve"], "report": "Error fetching CVE details: offline"})):
+            path.write_text(rows, encoding="utf-8")
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                runner.ReportCache.from_jsonl(path, [EXAMPLE["cve"]])
+
     def test_successful_reports_cached_in_memory_without_file_access(self):
         with patch.object(Path, "open", side_effect=AssertionError("Cache must not access disk")):
             cache = runner.ReportCache(tool=self.tool)
@@ -179,6 +200,40 @@ class SinglePassTests(unittest.TestCase):
         self.run_rows(examples)
         self.client.chat.completions.create.assert_not_called()
         self.assertEqual(before, (output_path.read_bytes(), archive_path.read_bytes()))
+
+    def test_retry_only_report_failures_from_saved_inputs_without_original_tar(self):
+        failed = {**EXAMPLE, "cve": "CVE-2024-5678"}
+        self.tool.forward.side_effect = ["Available", "Error fetching CVE details: offline"]
+        self.client.chat.completions.create.side_effect = [response(), response("invalid JSON"), response()]
+        path, archive = self.run_rows([EXAMPLE, failed, {**EXAMPLE, "commit_id": "other"}])
+        archive.unlink()
+        before = path.read_bytes().splitlines(keepends=True)
+        snapshot = self.directory / "reports.jsonl"
+        snapshot.write_text(json.dumps({"cve": failed["cve"], "report": "Recovered"}))
+        self.reports = runner.ReportCache.from_jsonl(snapshot, [failed["cve"]])
+        self.args.retry_errors = True
+        self.run_rows(None)
+        after = path.read_bytes().splitlines(keepends=True)
+        self.assertEqual(len(after), 3)
+        self.assertEqual(after[::2], before[::2])
+        record = json.loads(after[1])
+        self.assertEqual(record["input"], failed)
+        self.assertEqual(record["output"], {**PREDICTION, "error": None})
+        self.assertEqual(record["metadata"]["cve_reports_sha256"], self.reports.digest)
+        with tarfile.open(archive) as raw:
+            self.assertEqual(raw.getnames(), ["CVE-2024-5678_abc123.pkl"])
+        self.run_rows(None)
+        self.assertEqual(self.client.chat.completions.create.call_count, 3)
+
+    def test_retry_archive_failure_preserves_original_jsonl(self):
+        self.tool.forward.return_value = "Error fetching CVE details: offline"
+        path, _ = self.run_rows([EXAMPLE])
+        before = path.read_bytes()
+        self.args.retry_errors = True
+        self.tool.forward.return_value = "Recovered"
+        with patch.object(runner.tarfile, "open", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.run_rows(None)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_resume_and_duplicate_pairs_skipped(self):
         rows = [EXAMPLE, {**EXAMPLE, "commit_id": "second"}]

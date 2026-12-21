@@ -26,16 +26,30 @@ same prompts and parsing. Like [main.py](main.py), its default dataset is
 `fals3/cvevc_candidates`. Select the dataset explicitly when comparing runs.
 
 **Inputs are the full CVE report plus the dataset diff**, not just the CVE
-description. The report is retrieved before inference through the existing
+description. By default the report is retrieved before inference through the existing
 `CVEReportTool`; it is not exposed as a model-callable tool. Successful reports
-are cached only in memory for the lifetime of each CLI process; no shared report
-cache file is read or written. Existing `cve_reports.json` files are ignored.
+are cached only in memory for the lifetime of each CLI process.
+
+To use the same frozen reports across models, run from the repository root:
+
+```bash
+python evaluation/single-main.py --subset PatchFinder_top10 \
+  --cve-reports-file data/cve_reports.jsonl --output-dir data/output-frozen
+```
+
+To generate a new snapshot for `andstor/cvevc_candidates`, `PatchFinder_top10`,
+`test`, run [data_cve_reports.ipynb](../notebooks/data_cve_reports.ipynb).
+This replaces the JSONL file after fetching all distinct CVEs from NVD. Each
+line contains one object with `cve` and `report` strings. With `--cve-reports-file`,
+the runner validates coverage before inference and never falls back to NVD.
+Use a fresh output directory when switching sources: resume checks the file's
+SHA-256 digest against the saved metadata.
+
 Inference uses one
 OpenAI-compatible chat-completion attempt per candidate, with automatic retries
 disabled. No agent, repository cloning, embeddings, or model-based output repair
 is used. A trace collector is only needed if `--trace` is enabled. Report
-retrieval still uses the existing report-tool dependency and NVD access for cache
-misses.
+retrieval requires NVD access only in live mode.
 
 Each run saves:
 
@@ -53,11 +67,30 @@ The raw response is archived before the JSONL record is appended; files are
 closed after each candidate. Existing CVE/commit pairs **including failures** are
 skipped on resume. The runner checks run settings and the presence of companion
 raw records before resuming. Use a different `--output-dir` when changing prompts
-or retrying failures; `--overwrite` replaces both result files. Reports needed
+or use `--overwrite` to replace both result files. Reports needed
 after a restart are fetched again. A truncated JSONL record fails explicitly
 rather than being ignored. Different model runs can share an output directory
 when their derived run names differ; do not run concurrent writers against the
 same JSONL or TAR files. The notebook retains its separate disk-cache behavior.
+
+#### Retry missing CVE reports only
+
+```bash
+python evaluation/single-main.py --retry-errors \
+  --model Qwen/Qwen3-235B-A22B-Instruct-2507 \
+  --cve-reports-file data/cve_reports.jsonl --output-dir data/output
+```
+
+Select the original model, dataset, subset, split and output directory. This
+mode uses saved inputs, not a new dataset download. It replaces only rows with
+`ValueError: CVE report unavailable` and no answer. All other lines, including
+model and parsing errors, stay unchanged. A new report snapshot is allowed;
+its digest is recorded only on the retried rows. Do not combine with `--overwrite`.
+
+The JSONL is replaced atomically after the pass. New raw attempts are appended
+to the TAR (the latest member for a pair supersedes earlier ones). If the TAR
+is missing, the new archive contains only retries. An interrupted pass leaves
+the original JSONL intact, so restarting may repeat attempts.
 
 Generation uses fixed settings matching the notebook: temperature `0.0` and
 maximum output tokens `4096`. These are retained in the raw request and trace,
