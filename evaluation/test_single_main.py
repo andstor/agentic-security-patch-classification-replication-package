@@ -225,6 +225,36 @@ class SinglePassTests(unittest.TestCase):
         self.run_rows(None)
         self.assertEqual(self.client.chat.completions.create.call_count, 3)
 
+    def test_resume_mixed_legacy_run_only_fills_missing_ranks(self):
+        rows = [{**EXAMPLE, "rank": 1}, {**EXAMPLE, "rank": 2, "commit_id": "other"},
+                {**EXAMPLE, "rank": 3}]
+        path = self.directory / f"{self.args.run_name}.jsonl"
+        snapshot = self.directory / "reports.jsonl"
+        snapshot.write_text(json.dumps({"cve": EXAMPLE["cve"], "report": "Recovered"}))
+        self.reports = runner.ReportCache.from_jsonl(snapshot, [EXAMPLE["cve"]])
+        metadata = runner.run_metadata(self.args)
+        with path.open("w") as handle:
+            for row, source in zip(rows[:2], [{}, {"cve_reports_sha256": self.reports.digest}]):
+                handle.write(json.dumps({"input": row, "metadata": {**metadata, **source},
+                                         "output": {**PREDICTION, "error": None}}) + "\n")
+        original = path.read_bytes()
+        archive = path.with_suffix(".tar")
+        with tarfile.open(archive, "w") as raw:
+            for row in rows[:2]:
+                raw.addfile(tarfile.TarInfo(f"{row['cve']}_{row['commit_id']}.pkl"))
+        self.run_rows(rows)
+        self.run_rows(rows)
+        self.client.chat.completions.create.assert_called_once()
+        self.assertTrue(path.read_bytes().startswith(original))
+        self.assertEqual([json.loads(line)["input"] for line in path.read_text().splitlines()], rows)
+        self.reports.digest = "different"
+        with self.assertRaisesRegex(ValueError, "report source differs"):
+            self.run_rows(rows)
+        self.reports = runner.ReportCache.from_jsonl(snapshot, [EXAMPLE["cve"]])
+        archive.unlink()
+        with self.assertRaisesRegex(ValueError, "TAR is missing"):
+            self.run_rows(rows)
+
     def test_retry_archive_failure_preserves_original_jsonl(self):
         self.tool.forward.return_value = "Error fetching CVE details: offline"
         path, _ = self.run_rows([EXAMPLE])

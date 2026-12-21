@@ -77,6 +77,14 @@ rather than being ignored. Different model runs can share an output directory
 when their derived run names differ; do not run concurrent writers against the
 same JSONL or TAR files. The notebook retains its separate disk-cache behavior.
 
+#### Complete a historical single-pass run
+
+If a run already mixes live reports with retries from one snapshot, use the
+original output directory and that same `--cve-reports-file` **without**
+`--overwrite` or `--retry-errors`. Normal resume appends missing ranks only.
+The complete companion TAR must be beside the JSONL, including the original
+`<CVE>_<commit>.pkl` entries for older rows without `metadata.raw_member`.
+
 #### Retry missing CVE reports only
 
 ```bash

@@ -291,6 +291,7 @@ def processed_ids(output_file, archive_file, metadata, *, retry_errors=False):
     processed = set()
     counts = Counter()
     expected_members = set()
+    sources = set()
     retries = set()
     if not output_file.exists():
         if retry_errors:
@@ -301,12 +302,11 @@ def processed_ids(output_file, archive_file, metadata, *, retry_errors=False):
             try:
                 record = json.loads(line)
                 key = row_key(record["input"], counts)
+                sources.add(record["metadata"].get("cve_reports_sha256"))
                 # Older runs saved one unranked member per CVE/commit pair.
                 expected_members.add(record["metadata"].get("raw_member", f"{key[0]}_{key[1]}.pkl"))
-                if not retry_errors and record["metadata"].get("cve_reports_sha256") != metadata.get("cve_reports_sha256"):
-                    raise ValueError("CVE report source differs; use another --output-dir")
                 for name, value in metadata.items():
-                    if retry_errors and name == "cve_reports_sha256":
+                    if name == "cve_reports_sha256":
                         continue
                     if record["metadata"].get(name) != value:
                         raise ValueError(f"Run setting {name!r} differs; use another --output-dir or --overwrite")
@@ -325,6 +325,10 @@ def processed_ids(output_file, archive_file, metadata, *, retry_errors=False):
                 raise ValueError(f"Invalid resume record at {output_file}:{line_number}: {exc}") from exc
     if retry_errors:
         return retries
+    digest = metadata.get("cve_reports_sha256")
+    mixed = digest is not None and sources == {None, digest}
+    if sources and sources != {digest} and not mixed:
+        raise ValueError("CVE report source differs; use another --output-dir")
     if processed:
         if not archive_file.exists():
             raise ValueError("Cannot resume: companion raw-response TAR is missing")
