@@ -1,6 +1,5 @@
 """Offline CLI regression tests; no dataset downloads, NVD, or model endpoint."""
 
-import ast
 import contextlib
 import importlib.util
 import io
@@ -23,7 +22,7 @@ PREDICTION = {"answer": True, "confidence": 4, "explanation": "The patch fixes t
 EXAMPLE = {
     "cve": "CVE-2024-1234", "commit_id": "abc123", "repo": "owner/repo",
     "commit_message": "Fix bounds", "diff": "+ if (index >= size) return;\n",
-    "label": 1,
+    "label": 1, "desc": "A bounds check is missing.",
 }
 
 
@@ -51,48 +50,52 @@ class SinglePassTests(unittest.TestCase):
         ])
         self.client = Mock()
         self.client.chat.completions.create.return_value = response()
-        self.tool = Mock()
-        self.tool.forward.return_value = "A full CVE report, with CWE and CVSS information."
-        self.reports = runner.ReportCache(tool=self.tool)
 
     def run_rows(self, rows):
         with patch("tqdm.tqdm", side_effect=lambda rows, **kwargs: rows):
-            return runner.run(self.args, rows, self.client, self.reports)
-
-    def test_prompts_and_parser_match_notebook(self):
-        notebook = json.loads(Path(__file__).with_name("single-eval.ipynb").read_text())
-        expected = {}
-        for cell in notebook["cells"]:
-            if cell["cell_type"] != "code":
-                continue
-            lines = cell["source"]
-            source = "".join(lines) if any(line.endswith("\n") for line in lines) else "\n".join(lines)
-            tree = ast.parse(source)
-            for node in tree.body:
-                if isinstance(node, ast.Assign):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name) and target.id in {"SYSTEM_PROMPT", "USER_PROMPT"}:
-                            expected[target.id] = ast.literal_eval(node.value)
-                elif isinstance(node, ast.FunctionDef) and node.name == "parse_prediction":
-                    expected["parser"] = ast.dump(node, include_attributes=False)
-        self.assertEqual(runner.SYSTEM_PROMPT, expected["SYSTEM_PROMPT"])
-        self.assertEqual(runner.USER_PROMPT, expected["USER_PROMPT"])
-        module = ast.parse(Path(runner.__file__).read_text())
-        actual = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "parse_prediction")
-        self.assertEqual(ast.dump(actual, include_attributes=False), expected["parser"])
+            return runner.run(self.args, rows, self.client)
 
     def test_single_call_exact_evidence_no_labels_or_tools(self):
-        output, raw = runner.evaluate(EXAMPLE, self.client, self.reports, self.args)
+        output, raw = runner.evaluate(EXAMPLE, self.client, self.args)
         self.assertEqual(output, {**PREDICTION, "error": None})
         self.client.chat.completions.create.assert_called_once_with(**raw["request"])
         self.assertEqual(set(raw["request"]), {"model", "messages", "temperature", "max_tokens"})
         self.assertEqual(raw["request"]["temperature"], 0.0)
         self.assertEqual(raw["request"]["max_tokens"], 4096)
         self.assertEqual(raw["messages"][1]["content"], runner.USER_PROMPT.format(
-            cve_id=EXAMPLE["cve"], report=self.tool.forward.return_value, diff=EXAMPLE["diff"]))
+            desc=EXAMPLE["desc"], diff=EXAMPLE["diff"]))
         self.assertNotIn('"label"', json.dumps(raw["request"]))
         self.assertNotIn("private-test-key", json.dumps(raw))
         self.assertEqual(raw["response"]["usage"]["total_tokens"], 50)
+
+    def test_raw_fields_and_distinct_output_names(self):
+        row = {**EXAMPLE, "desc": "  Example {description}\n", "diff": "commit def456\n\n    Message\n\n+code\n"}
+        path, archive = self.run_rows([row])
+        self.run_rows([row])
+        self.client.chat.completions.create.assert_called_once()
+        messages = self.client.chat.completions.create.call_args.kwargs["messages"]
+        self.assertEqual(messages[1]["content"],
+                         f"## CVE description\n{row['desc']}\n\n## Candidate commit diff\n```diff\n{row['diff']}\n```\n")
+        self.assertNotIn("CVE report", messages[0]["content"])
+        self.assertTrue(path.name.endswith("_description_only_single_pass.jsonl"))
+        self.assertEqual(archive.stem, path.stem)
+        record = json.loads(path.read_text())
+        self.assertEqual(record["metadata"]["mode"], "description_only_single_pass")
+        self.assertEqual(record["input"], row)
+
+    def test_missing_evidence_makes_no_model_call(self):
+        for field in ("desc", "diff"):
+            for value in (None, "", "   "):
+                with self.subTest(field=field, value=value):
+                    output, _ = runner.evaluate({**EXAMPLE, field: value}, self.client, self.args)
+                    self.assertIn("Candidate has no", output["error"])
+                    self.assertIsNone(output["answer"])
+        self.client.chat.completions.create.assert_not_called()
+
+    def test_removed_flags_are_rejected(self):
+        for flag in ("--description-only", "--cve-reports-file", "--retry-errors"):
+            with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                runner.parse_args([flag])
 
     def test_parser_validation(self):
         self.assertEqual(runner.parse_prediction("```json\n" + json.dumps(PREDICTION) + "\n```"), {**PREDICTION, "error": None})
@@ -109,7 +112,7 @@ class SinglePassTests(unittest.TestCase):
             with self.subTest(content=content, finish=finish):
                 self.client.reset_mock()
                 self.client.chat.completions.create.return_value = response(content, finish)
-                output, raw = runner.evaluate(EXAMPLE, self.client, self.reports, self.args)
+                output, raw = runner.evaluate(EXAMPLE, self.client, self.args)
                 self.client.chat.completions.create.assert_called_once()
                 self.assertIsNotNone(output["error"])
                 self.assertEqual(raw["response"]["choices"][0]["message"]["content"], content)
@@ -118,65 +121,11 @@ class SinglePassTests(unittest.TestCase):
 
     def test_request_failure_is_not_retried(self):
         self.client.chat.completions.create.side_effect = ConnectionError("offline endpoint")
-        output, raw = runner.evaluate(EXAMPLE, self.client, self.reports, self.args)
+        output, raw = runner.evaluate(EXAMPLE, self.client, self.args)
         self.client.chat.completions.create.assert_called_once()
         self.assertEqual(output["error"], "ConnectionError: offline endpoint")
         self.assertIsNone(raw["response"])
         self.assertIsNotNone(raw["request"])
-
-    def test_missing_diff_or_report_makes_no_model_call(self):
-        output, _ = runner.evaluate({**EXAMPLE, "diff": ""}, self.client, self.reports, self.args)
-        self.assertIn("no commit diff", output["error"])
-        for report in ("", "Error fetching CVE details: offline", "CVE not yet in NVD - No details available", None):
-            with self.subTest(report=report):
-                reports = runner.ReportCache(tool=Mock())
-                reports.tool.forward.return_value = report
-                output, _ = runner.evaluate(EXAMPLE, self.client, reports, self.args)
-                self.assertIn("CVE report unavailable", output["error"])
-                self.assertEqual(reports.cache, {})
-                reports.tool.forward.return_value = "Available report"
-                self.assertEqual(reports.get(EXAMPLE["cve"]), "Available report")
-                self.assertEqual(reports.tool.forward.call_count, 2)
-        self.client.chat.completions.create.assert_not_called()
-
-    def test_jsonl_report_used_verbatim_and_resume_requires_same_snapshot(self):
-        path = self.directory / "reports.jsonl"
-        path.write_text(json.dumps({"cve": EXAMPLE["cve"], "report": 'Line one,\n"quoted"'}) + "\n", encoding="utf-8")
-        self.reports = runner.ReportCache.from_jsonl(path, [EXAMPLE["cve"]])
-        self.run_rows([EXAMPLE])
-        messages = self.client.chat.completions.create.call_args.kwargs["messages"]
-        self.assertIn('Line one,\n"quoted"', messages[1]["content"])
-        self.assertIsNone(self.reports.tool)
-        self.reports = runner.ReportCache(tool=self.tool)
-        with self.assertRaisesRegex(ValueError, "report source differs"):
-            self.run_rows([EXAMPLE])
-
-    def test_jsonl_rejects_missing_duplicate_malformed_and_failed_reports(self):
-        path = self.directory / "reports.jsonl"
-        valid = json.dumps({"cve": EXAMPLE["cve"], "report": "Available"}) + "\n"
-        for rows in ("", valid * 2, valid + "{", valid + "[]",
-                     json.dumps({"cve": EXAMPLE["cve"], "report": "Error fetching CVE details: offline"})):
-            path.write_text(rows, encoding="utf-8")
-            with self.subTest(rows=rows), self.assertRaises(ValueError):
-                runner.ReportCache.from_jsonl(path, [EXAMPLE["cve"]])
-
-    def test_successful_reports_cached_in_memory_without_file_access(self):
-        with patch.object(Path, "open", side_effect=AssertionError("Cache must not access disk")):
-            cache = runner.ReportCache(tool=self.tool)
-            self.assertEqual(cache.get(EXAMPLE["cve"]), self.tool.forward.return_value)
-            self.assertEqual(cache.get(EXAMPLE["cve"]), self.tool.forward.return_value)
-        self.tool.forward.assert_called_once_with(cve_id=EXAMPLE["cve"])
-        self.assertEqual(list(self.directory.iterdir()), [])
-
-    def test_report_cache_is_isolated_between_runs(self):
-        self.reports.get(EXAMPLE["cve"])
-        replacement_tool = Mock()
-        replacement_tool.forward.return_value = "A report fetched by another run"
-        cache = runner.ReportCache(tool=replacement_tool)
-        self.assertEqual(cache.get(EXAMPLE["cve"]), replacement_tool.forward.return_value)
-        replacement_tool.forward.assert_called_once_with(cve_id=EXAMPLE["cve"])
-        self.assertEqual(self.reports.get(EXAMPLE["cve"]), self.tool.forward.return_value)
-        self.assertIsNot(cache.cache, self.reports.cache)
 
     def test_save_all_fields_and_resume_errors_and_successes(self):
         self.client.chat.completions.create.side_effect = [response(), ConnectionError("offline")]
@@ -201,70 +150,6 @@ class SinglePassTests(unittest.TestCase):
         self.client.chat.completions.create.assert_not_called()
         self.assertEqual(before, (output_path.read_bytes(), archive_path.read_bytes()))
 
-    def test_retry_only_report_failures_from_saved_inputs_without_original_tar(self):
-        failed = {**EXAMPLE, "cve": "CVE-2024-5678"}
-        self.tool.forward.side_effect = ["Available", "Error fetching CVE details: offline"]
-        self.client.chat.completions.create.side_effect = [response(), response("invalid JSON"), response()]
-        path, archive = self.run_rows([EXAMPLE, failed, {**EXAMPLE, "commit_id": "other"}])
-        archive.unlink()
-        before = path.read_bytes().splitlines(keepends=True)
-        snapshot = self.directory / "reports.jsonl"
-        snapshot.write_text(json.dumps({"cve": failed["cve"], "report": "Recovered"}))
-        self.reports = runner.ReportCache.from_jsonl(snapshot, [failed["cve"]])
-        self.args.retry_errors = True
-        self.run_rows(None)
-        after = path.read_bytes().splitlines(keepends=True)
-        self.assertEqual(len(after), 3)
-        self.assertEqual(after[::2], before[::2])
-        record = json.loads(after[1])
-        self.assertEqual(record["input"], failed)
-        self.assertEqual(record["output"], {**PREDICTION, "error": None})
-        self.assertEqual(record["metadata"]["cve_reports_sha256"], self.reports.digest)
-        with tarfile.open(archive) as raw:
-            self.assertEqual(raw.getnames(), ["CVE-2024-5678_abc123.pkl"])
-        self.run_rows(None)
-        self.assertEqual(self.client.chat.completions.create.call_count, 3)
-
-    def test_resume_mixed_legacy_run_only_fills_missing_ranks(self):
-        rows = [{**EXAMPLE, "rank": 1}, {**EXAMPLE, "rank": 2, "commit_id": "other"},
-                {**EXAMPLE, "rank": 3}]
-        path = self.directory / f"{self.args.run_name}.jsonl"
-        snapshot = self.directory / "reports.jsonl"
-        snapshot.write_text(json.dumps({"cve": EXAMPLE["cve"], "report": "Recovered"}))
-        self.reports = runner.ReportCache.from_jsonl(snapshot, [EXAMPLE["cve"]])
-        metadata = runner.run_metadata(self.args)
-        with path.open("w") as handle:
-            for row, source in zip(rows[:2], [{}, {"cve_reports_sha256": self.reports.digest}]):
-                handle.write(json.dumps({"input": row, "metadata": {**metadata, **source},
-                                         "output": {**PREDICTION, "error": None}}) + "\n")
-        original = path.read_bytes()
-        archive = path.with_suffix(".tar")
-        with tarfile.open(archive, "w") as raw:
-            for row in rows[:2]:
-                raw.addfile(tarfile.TarInfo(f"{row['cve']}_{row['commit_id']}.pkl"))
-        self.run_rows(rows)
-        self.run_rows(rows)
-        self.client.chat.completions.create.assert_called_once()
-        self.assertTrue(path.read_bytes().startswith(original))
-        self.assertEqual([json.loads(line)["input"] for line in path.read_text().splitlines()], rows)
-        self.reports.digest = "different"
-        with self.assertRaisesRegex(ValueError, "report source differs"):
-            self.run_rows(rows)
-        self.reports = runner.ReportCache.from_jsonl(snapshot, [EXAMPLE["cve"]])
-        archive.unlink()
-        with self.assertRaisesRegex(ValueError, "TAR is missing"):
-            self.run_rows(rows)
-
-    def test_retry_archive_failure_preserves_original_jsonl(self):
-        self.tool.forward.return_value = "Error fetching CVE details: offline"
-        path, _ = self.run_rows([EXAMPLE])
-        before = path.read_bytes()
-        self.args.retry_errors = True
-        self.tool.forward.return_value = "Recovered"
-        with patch.object(runner.tarfile, "open", side_effect=OSError("disk full")), self.assertRaises(OSError):
-            self.run_rows(None)
-        self.assertEqual(path.read_bytes(), before)
-
     def test_each_rank_and_exact_repeat_evaluated_once_across_resume(self):
         rows = [{**EXAMPLE, "rank": 1}, {**EXAMPLE, "rank": 2}, EXAMPLE, EXAMPLE]
         self.run_rows(rows[:1])
@@ -277,28 +162,13 @@ class SinglePassTests(unittest.TestCase):
             self.assertEqual(len(set(raw.getnames())), len(rows))
             self.assertEqual(raw.getnames(), [r["metadata"]["raw_member"] for r in records])
 
-    def test_retry_replaces_only_failed_rank(self):
-        rows = [{**EXAMPLE, "rank": rank} for rank in (1, 2)]
-        self.tool.forward.side_effect = ["Error fetching CVE details: offline", "Available"]
-        path, _ = self.run_rows(rows)
-        success = path.read_bytes().splitlines()[1]
-        self.args.retry_errors = True
-        self.run_rows(None)
-        lines = path.read_bytes().splitlines()
-        self.assertEqual(lines[1], success)
-        self.assertIsNone(json.loads(lines[0])["output"]["error"])
-        self.assertEqual(self.client.chat.completions.create.call_count, 2)
-
-    def test_overwrite_replaces_both_artifacts_not_cache(self):
+    def test_overwrite_replaces_both_artifacts(self):
         output_path, archive_path = self.run_rows([EXAMPLE])
-        cached = self.reports.cache.copy()
         self.args.overwrite = True
         self.run_rows([{**EXAMPLE, "commit_id": "replacement"}])
         self.assertEqual(len(output_path.read_text().splitlines()), 1)
         with tarfile.open(archive_path) as archive:
             self.assertEqual(archive.getnames(), [f"{EXAMPLE['cve']}_replacement.pkl"])
-        self.assertEqual(self.reports.cache, cached)
-        self.tool.forward.assert_called_once()
 
     def test_resume_rejects_settings_changes_and_missing_archive(self):
         _, archive_path = self.run_rows([EXAMPLE])
@@ -325,16 +195,11 @@ class SinglePassTests(unittest.TestCase):
     def test_cli_client_disables_retries_and_uses_matching_flags(self):
         client_module = MagicMock()
         dataset_module = Mock()
-        # A legacy shared cache must neither be read nor modified by new runs.
-        legacy_cache = self.directory / "cve_reports.json"
-        legacy_cache.write_text("invalid legacy cache", encoding="utf-8")
         with patch.dict(sys.modules, {"openai": client_module, "datasets": dataset_module}), patch.object(runner, "run") as run:
             runner.main(["--output-dir", str(self.directory), "--model", "test/model", "--openai-api-endpoint", "http://localhost:1234/v1", "--openai-api-key", "private-test-key"])
         client_module.OpenAI.assert_called_once_with(base_url="http://localhost:1234/v1", api_key="private-test-key", max_retries=0, timeout=120.0)
         dataset_module.load_dataset.assert_called_once_with("andstor/cvevc_candidates", "PatchFinder_top10", split="test")
         run.assert_called_once()
-        self.assertEqual(run.call_args.args[3].cache, {})
-        self.assertEqual(legacy_cache.read_text(encoding="utf-8"), "invalid legacy cache")
 
     def test_argument_validation_and_environment(self):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "environment-key", "OPENAI_BASE_URL": "http://example.test/v1"}):
@@ -370,11 +235,11 @@ class SinglePassTests(unittest.TestCase):
         from opentelemetry.trace import StatusCode
 
         tracer, exporter = self.make_tracer()
-        baseline, baseline_raw = runner.evaluate(EXAMPLE, self.client, self.reports, self.args)
+        baseline, baseline_raw = runner.evaluate(EXAMPLE, self.client, self.args)
         self.client.reset_mock()
         self.args.trace = True
         with patch("tqdm.tqdm", side_effect=lambda rows, **kwargs: rows):
-            output_path, archive_path = runner.run(self.args, [EXAMPLE], self.client, self.reports, tracer=tracer)
+            output_path, archive_path = runner.run(self.args, [EXAMPLE], self.client, tracer=tracer)
         self.client.chat.completions.create.assert_called_once_with(**baseline_raw["request"])
         record = json.loads(output_path.read_text())
         self.assertEqual(record["output"], baseline)
@@ -408,7 +273,7 @@ class SinglePassTests(unittest.TestCase):
         ]
         ids = []
         for i in range(3):
-            output, raw = runner.evaluate({**EXAMPLE, "commit_id": str(i)}, self.client, self.reports, self.args, tracer=tracer)
+            output, raw = runner.evaluate({**EXAMPLE, "commit_id": str(i)}, self.client, self.args, tracer=tracer)
             self.assertIsNotNone(output["error"])
             ids.append(raw["trace_id"])
         spans = exporter.get_finished_spans()
@@ -419,13 +284,13 @@ class SinglePassTests(unittest.TestCase):
             self.assertEqual(span.status.status_code, StatusCode.ERROR)
             self.assertTrue(any(event.name == "exception" for event in span.events))
 
-    def test_trace_does_not_cover_report_retrieval_or_create_spans_on_resume(self):
+    def test_missing_description_and_resume_create_no_spans(self):
         tracer, exporter = self.make_tracer()
         self.args.trace = True
-        self.tool.forward.return_value = "CVE not yet in NVD - No details available"
+        rows = [{**EXAMPLE, "desc": None}]
         with patch("tqdm.tqdm", side_effect=lambda rows, **kwargs: rows):
-            output, _ = runner.run(self.args, [EXAMPLE], self.client, self.reports, tracer=tracer)
-            runner.run(self.args, [EXAMPLE], self.client, self.reports, tracer=tracer)
+            output, _ = runner.run(self.args, rows, self.client, tracer=tracer)
+            runner.run(self.args, rows, self.client, tracer=tracer)
         self.assertEqual(exporter.get_finished_spans(), ())
         self.client.chat.completions.create.assert_not_called()
         self.assertIsNone(json.loads(output.read_text())["metadata"]["trace_id"])
