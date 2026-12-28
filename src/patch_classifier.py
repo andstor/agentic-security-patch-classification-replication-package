@@ -1,4 +1,3 @@
-import re
 import uuid
 from git import Repo
 from smolagents import CodeAgent, LogLevel
@@ -11,6 +10,7 @@ import json
 import importlib
 import yaml
 
+from src.agent_output import parse_agent_output
 from src.tools.windowed_file import WindowedFile
 from src.tools.code_search_tool import CodeSearchTool
 from src.tools.file_search_tool import FileSearchTool
@@ -78,12 +78,7 @@ class PatchClassifier():
                 result = agent.run(task=question)
                 output = result.output
                 if isinstance(output, str):
-                    # Parse the answer if it's a string
-                    m = re.search(r'(\{.*\})', output, re.DOTALL)
-                    if not m:
-                        raise ValueError("No JSON object found in string")
-                    json_text = m.group(1)
-                    output = json.loads(json_text)
+                    output = parse_agent_output(output)
                     
                 answer = output.get("answer")
                 explanation = output.get("explanation")
