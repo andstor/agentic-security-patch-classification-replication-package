@@ -68,7 +68,7 @@ class SinglePassTests(unittest.TestCase):
         self.assertNotIn("private-test-key", json.dumps(raw))
         self.assertEqual(raw["response"]["usage"]["total_tokens"], 50)
 
-    def test_raw_fields_and_distinct_output_names(self):
+    def test_raw_fields_and_single_pass_output_names(self):
         row = {**EXAMPLE, "desc": "  Example {description}\n", "diff": "commit def456\n\n    Message\n\n+code\n"}
         path, archive = self.run_rows([row])
         self.run_rows([row])
@@ -77,11 +77,19 @@ class SinglePassTests(unittest.TestCase):
         self.assertEqual(messages[1]["content"],
                          f"## CVE description\n{row['desc']}\n\n## Candidate commit diff\n```diff\n{row['diff']}\n```\n")
         self.assertNotIn("CVE report", messages[0]["content"])
-        self.assertTrue(path.name.endswith("_description_only_single_pass.jsonl"))
+        self.assertEqual(path.name, "PatchFinder_top10_model_single_pass.jsonl")
         self.assertEqual(archive.stem, path.stem)
         record = json.loads(path.read_text())
-        self.assertEqual(record["metadata"]["mode"], "description_only_single_pass")
+        self.assertEqual(record["metadata"]["mode"], "single_pass")
         self.assertEqual(record["input"], row)
+
+    def test_resume_rejects_older_single_pass_inputs(self):
+        path, _ = self.run_rows([EXAMPLE])
+        record = json.loads(path.read_text())
+        del record["metadata"]["evidence"]
+        path.write_text(json.dumps(record) + "\n")
+        with self.assertRaisesRegex(ValueError, "evidence.*differs"):
+            self.run_rows([EXAMPLE])
 
     def test_missing_evidence_makes_no_model_call(self):
         for field in ("desc", "diff"):

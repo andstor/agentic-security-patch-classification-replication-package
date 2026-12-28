@@ -27,12 +27,13 @@ Missing or blank evidence is saved as an error without calling the model.
 
 Each valid candidate gets one OpenAI-compatible chat-completion attempt,
 without automatic retries, agent tools, repository cloning or output repair.
-The JSONL, TAR and tracing project use the suffix `_description_only_single_pass`
-to keep these runs separate from earlier experiments.
+The JSONL, TAR and tracing project use the suffix `_single_pass`. Resume
+requires `metadata.evidence` to be `desc+diff`. Use a separate output
+directory if you have older runs with the same name.
 
 Each run saves:
 
-- `<subset>_<model basename>_description_only_single_pass.jsonl`: complete dataset inputs, parsed
+- `<subset>_<model basename>_single_pass.jsonl`: complete dataset inputs, parsed
   answer/confidence/explanation or error, model/dataset metadata, and token
   usage when returned by the endpoint. Ground-truth labels are saved but never
   included in the model request.

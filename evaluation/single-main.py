@@ -20,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent if HERE.name == "evaluation" else HERE
-MODE = "description_only_single_pass"
+MODE = "single_pass"
 logger = logging.getLogger(__name__)
 TEMPERATURE = 0.0
 MAX_TOKENS = 4096
@@ -165,6 +165,7 @@ def run_metadata(args):
         "description": args.subset,
         "model": args.model,
         "mode": MODE,
+        "evidence": "desc+diff",
         "dataset": args.dataset,
         "split": args.split,
     }
